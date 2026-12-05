@@ -1,0 +1,54 @@
+name: Build Flip Clock
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PFX: ${{ secrets.SIGN_PFX_BASE64 }}
+      PFXPASS: ${{ secrets.SIGN_PFX_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: dotnet build FlipClock.csproj -c Release -o out
+      - name: Make the .scr and add the installer
+        shell: pwsh
+        run: |
+          Copy-Item out/FlipClock.exe out/FlipClock.scr
+          Copy-Item install.ps1 out/
+      - name: Sign (only when the certificate secrets exist)
+        if: env.PFX != ''
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:PFX))
+          $st = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -Last 1).FullName
+          foreach ($f in 'FlipClock.exe','FlipClock.scr') {
+            & $st sign /f cert.pfx /p $env:PFXPASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "out\$f"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          Remove-Item cert.pfx
+      - name: Check size is under 5 MB
+        shell: pwsh
+        run: |
+          $mb = (Get-ChildItem out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
+          "Package size: {0:N2} MB" -f $mb
+          if ($mb -gt 5) { exit 1 }
+      - name: Build the installer (FlipClock-Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc FlipClock.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $mb = (Get-Item installer/FlipClock-Setup.exe).Length / 1MB
+          "Installer size: {0:N2} MB" -f $mb
+          if ($mb -gt 5) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlipClock-Installer
+          path: installer/FlipClock-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlipClock-Portable
+          path: out
